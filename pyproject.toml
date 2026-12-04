@@ -1,7 +1,7 @@
 [project]
 name = "slack-bot"
 version = "0.1.0"
-description = "Slack bot that answers questions about your PDF documents with a self-hosted LLM and RAG"
+description = "Slack bot that answers questions about your documents with a self-hosted LLM and RAG"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
@@ -10,6 +10,7 @@ dependencies = [
     "fastapi[standard]>=0.151.0",
     "langchain-openai>=1.7.3",
     "langgraph>=1.2.18",
+    "mcp>=2.3.0",
     "pydantic>=2.14.1",
     "qdrant-client>=1.20.0",
     "redis>=8.1.0",
@@ -23,17 +24,27 @@ dev-api = { cmd = "fastapi dev", envfile = ".env.dev" }
 dev-docker = { cmd = "docker compose up -d", envfile = ".env.dev" }
 dev-celery = { cmd = "watchfiles --filter python 'celery -A app.celery:celeryApp worker --loglevel=INFO --pool=solo' app", envfile = ".env.dev" }
 dev-tunnel = { cmd = "cloudflared tunnel run --token $CLOUDFLARE_TUNNEL_TOKEN", envfile = ".env.dev" }
-rag-index = { cmd = "python data/pdf/index.py", envfile = ".env.dev" }
+dev-mcp = { cmd = "python -m app.mcp.server --preload", envfile = ".env.dev" }
+rag-index = { cmd = "python -m app.ingest", envfile = ".env.dev" }
+rag-search = { cmd = "python -m app.rag.search", envfile = ".env.dev" }
+
+eval-generate = { cmd = "python -m evals.generate", envfile = ".env.dev" }
+eval = { cmd = "python -m evals.run", envfile = ".env.dev" }
+eval-regression = { cmd = "python -m evals.run --sample 200 --baseline evals/baseline.json", envfile = ".env.dev" }
 
 prod-celery = { cmd = "celery -A app.celery:celeryApp worker --pool=prefork --concurrency=1 --loglevel=INFO", envfile = ".env.prod" }
+prod-mcp = { cmd = "python -m app.mcp.server --preload", envfile = ".env.prod" }
 
 
 [dependency-groups]
 dev = [
     "celery-types>=0.26.0",
+    "olefile>=0.47",
+    "onnxruntime>=1.31.1",
     "poethepoet>=0.49.0",
     "pymupdf>=2.0",
     "pytest>=9.2.0",
+    "rapidocr>=3.10.0",
     "ruff>=0.17.3",
     "watchfiles>=1.3.0",
 ]

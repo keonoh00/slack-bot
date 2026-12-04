@@ -16,6 +16,7 @@ class vLLMSettings(BaseModel):
     API_KEY: SecretStr
     URL: str
     MODEL: str
+    MAX_LEN: int
 
 
 class QdrantSettings(BaseModel):
@@ -24,11 +25,44 @@ class QdrantSettings(BaseModel):
     MODEL: str
 
 
+class RAGSettings(BaseModel):
+    # Cross-encoder used to rerank hybrid search candidates.
+    RERANKER_MODEL: str
+    # Load embedding/reranker weights from the local HF cache only.
+    LOCAL_FILES_ONLY: bool
+    # When set, search runs through the MCP search server at this URL
+    # (e.g. http://127.0.0.1:8100/mcp) instead of in-process.
+    MCP_URL: str | None
+    # Hybrid candidates fetched per retriever (dense and sparse) before fusion.
+    CANDIDATE_POOL: int
+    # Chunks kept per sub-query after reranking.
+    TOP_K: int
+    MAX_SUBQUERIES: int
+    # How many times the search scope may be widened when evidence is short.
+    MAX_EXPANSIONS: int
+    # Reranker probability below which a chunk is not used as evidence.
+    MIN_RERANK_SCORE: float
+    # Approximate token budget for evidence passed to the answer step.
+    EVIDENCE_TOKENS: int
+    # Regenerations allowed after an answer fails citation verification.
+    CITATION_RETRIES: int
+
+
 class EnvVariables(BaseModel):
     slack: SlackSettings
     redis: RedisSettings
     vllm: vLLMSettings
     qdrant: QdrantSettings
+    rag: RAGSettings
+
+
+def _flag(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+
+    if value is None:
+        return default
+
+    return value.strip().lower() in ("1", "true", "yes", "on")
 
 
 env = EnvVariables(
@@ -43,10 +77,23 @@ env = EnvVariables(
         API_KEY=SecretStr(os.environ["VLLM_API_KEY"]),
         URL=os.environ["VLLM_BASE_URL"],
         MODEL=os.environ["VLLM_MODEL"],
+        MAX_LEN=int(os.environ.get("VLLM_MAX_LEN", "32768")),
     ),
     qdrant=QdrantSettings(
         URL=os.environ["QDRANT_URL"],
         COLLECTION=os.environ["QDRANT_COLLECTION"],
         MODEL=os.environ["QDRANT_EMBEDDING_MODEL_NAME"],
+    ),
+    rag=RAGSettings(
+        RERANKER_MODEL=os.environ.get("RAG_RERANKER_MODEL", "BAAI/bge-reranker-v2-m3"),
+        LOCAL_FILES_ONLY=_flag("RAG_LOCAL_FILES_ONLY", True),
+        MCP_URL=os.environ.get("RAG_MCP_URL") or None,
+        CANDIDATE_POOL=int(os.environ.get("RAG_CANDIDATE_POOL", "40")),
+        TOP_K=int(os.environ.get("RAG_TOP_K", "6")),
+        MAX_SUBQUERIES=int(os.environ.get("RAG_MAX_SUBQUERIES", "4")),
+        MAX_EXPANSIONS=int(os.environ.get("RAG_MAX_EXPANSIONS", "2")),
+        MIN_RERANK_SCORE=float(os.environ.get("RAG_MIN_RERANK_SCORE", "0.05")),
+        EVIDENCE_TOKENS=int(os.environ.get("RAG_EVIDENCE_TOKENS", "6000")),
+        CITATION_RETRIES=int(os.environ.get("RAG_CITATION_RETRIES", "1")),
     ),
 )

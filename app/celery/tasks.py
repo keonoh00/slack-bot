@@ -5,8 +5,8 @@ from functools import lru_cache
 
 from langchain_core.messages import BaseMessage
 
-from app.agent.format.slack import formatForSlack, toSlackPayload
-from app.agent.graph import askAgent
+from app.agent.format.slack import formatForSlack, renderAnswer, toSlackPayload
+from app.agent.graph import answerQuestion
 from app.celery import celeryApp
 from app.slack.history import getThreadHistory
 from app.slack.services import slackClient
@@ -15,13 +15,24 @@ logger = logging.getLogger(__name__)
 
 
 async def generateReply(text: str, history: list[BaseMessage]) -> dict:
-    answer = await askAgent(text, history)
-    logger.info("Agent answer: %s", answer)
+    result = await answerQuestion(text, history)
+    logger.info(
+        "Pipeline completed: status=%s verification=%s expansions=%d backend=%s timings=%s",
+        result.status,
+        result.verification.reason,
+        result.expansions,
+        result.search_backend,
+        result.timings,
+    )
+    logger.info("Agent answer: %s", result.answer)
 
-    formatted = await formatForSlack(text, answer)
-    logger.info("Formatted answer: %s", formatted)
+    body = result.answer
 
-    return toSlackPayload(formatted)
+    if result.status in ("answered", "unanswerable", "chat"):
+        body = await formatForSlack(text, body)
+        logger.info("Formatted answer: %s", body)
+
+    return toSlackPayload(renderAnswer(result, body))
 
 
 async def _replyToSlack(channel: str, text: str, threadTs: str, messageTs: str):

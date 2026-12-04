@@ -6,6 +6,14 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 
+from app.agent.citations import (
+    extractLabels,
+    numberCitations,
+    renderCitations,
+    renderSources,
+)
+from app.agent.result import AnswerResult
+
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """
@@ -15,6 +23,8 @@ Your task is to reformat an existing answer for readability in Slack.
 
 Rules:
 - Preserve the meaning, facts, numbers, dates, units, and sources.
+- Keep every citation marker such as [S1] or [S2][S3] unchanged, attached
+  to the statement it supports.
 - Never add new information, calculations, or assumptions.
 - Preserve uncertainty and missing information.
 - Start with the direct answer.
@@ -76,7 +86,25 @@ async def formatForSlack(question: str, answer: str) -> str:
         logger.warning("Slack formatter changed numeric values")
         return answer
 
+    if set(extractLabels(formatted)) != set(extractLabels(answer)):
+        logger.warning("Slack formatter changed citations")
+        return answer
+
     return formatted
+
+
+def renderAnswer(result: AnswerResult, body: str | None = None) -> str:
+    """Final Slack text: [S#] labels become [1], [2] with a sources list."""
+    body = result.answer if body is None else body
+
+    if result.status not in ("answered", "unanswerable"):
+        return body
+
+    used = numberCitations(body, result.citations)
+    text = renderCitations(body, used)
+    sources = renderSources(used)
+
+    return f"{text}\n\n{sources}" if sources else text
 
 
 def toSlackPayload(text: str) -> dict:

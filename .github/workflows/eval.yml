@@ -1,0 +1,72 @@
+name: RAG evaluation
+
+# Scores the answer pipeline on the evaluation set for every change to the
+# pipeline and fails when a gated metric regresses against the baseline.
+#
+# Runs on a self-hosted runner labeled "gpu" that can reach vLLM and a Qdrant
+# instance with the evaluation documents indexed. Secrets:
+#   EVAL_ENV      contents of an env file (same keys as .env.dev)
+# Optional repository variable:
+#   EVAL_DATASET  dataset path on the runner (default evals/data/qa.jsonl)
+
+on:
+  pull_request:
+    paths: ["app/**", "evals/**", "pyproject.toml", "uv.lock"]
+  push:
+    branches: [main]
+    paths: ["app/**", "evals/**", "pyproject.toml", "uv.lock"]
+  schedule:
+    - cron: "0 18 * * *" # 03:00 KST, full set
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run the full evaluation set
+        type: boolean
+        default: false
+
+concurrency:
+  group: rag-eval
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    runs-on: [self-hosted, gpu]
+    timeout-minutes: 360
+    env:
+      DATASET: ${{ vars.EVAL_DATASET || 'evals/data/qa.jsonl' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Write environment file
+        env:
+          EVAL_ENV: ${{ secrets.EVAL_ENV }}
+        run: printf '%s\n' "$EVAL_ENV" > .env.eval
+
+      - name: Evaluate
+        env:
+          EVENT: ${{ github.event_name }}
+          FULL: ${{ inputs.full }}
+        run: |
+          if [ "$EVENT" = "schedule" ] || [ "$FULL" = "true" ]; then
+            uv run --env-file .env.eval python -m evals.run \
+              --dataset "$DATASET" --baseline evals/baseline-full.json
+          else
+            uv run --env-file .env.eval python -m evals.run \
+              --dataset "$DATASET" --sample 200 --baseline evals/baseline.json
+          fi
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: evals/results/
+
+      - name: Remove environment file
+        if: always()
+        run: rm -f .env.eval

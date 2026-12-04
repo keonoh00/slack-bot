@@ -21,3 +21,6 @@ data/pdf/*.pdf
 
 # Qdrant data
 qdrant-data/
+
+# Evaluation run outputs
+evals/results/
