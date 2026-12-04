@@ -32,17 +32,18 @@ Slack ◀──────────────── thread reply (chat.pos
 
 ```
 question ─► plan ─► retrieve ─► judge ─► answer ─► verify
-             │         ▲          │
-             │         └─ widen ◄─┘  (evidence insufficient, up to 2 times)
-             └─► chat (greetings; no search)
+             │       ▲ ▲          │        │
+             │       │ └─ widen ◄─┘        │  (evidence insufficient)
+             │       └─── widen ◄──────────┘  (no answer from the evidence)
+             └─► chat (greetings; no search)   widening happens up to 2 times
 ```
 
 | Step | What it does | Code |
 | --- | --- | --- |
-| plan | Rewrites the question to stand alone (resolving follow-ups) and splits it into up to 4 sub-queries; picks target documents if the question names them | `app/agent/graph.py` |
+| plan | Rewrites the question to stand alone (resolving follow-ups) and splits it into up to 4 sub-queries; picks target documents if the question names them, which are then searched on their own as well as alongside the whole collection | `app/agent/graph.py` |
 | retrieve | Per sub-query: dense (embedding) + sparse (BM25 over Korean character bigrams) search in Qdrant, fused with reciprocal rank fusion, then reranked by a cross-encoder. Results of all sub-queries are merged into one labeled evidence set | `app/rag/search.py`, `app/agent/evidence.py` |
 | judge | The model checks per sub-query whether the evidence answers it. Partial or missing sub-queries are searched again with a wider scope: all documents, a larger candidate pool, neighboring chunks and a broader query, then the full question | `app/agent/graph.py` |
-| answer | Answers only from the evidence, citing passages as `[S1]` | `app/agent/prompts.py` |
+| answer | Answers only from the evidence, citing passages as `[S1]`. If it cannot answer from evidence the judge accepted (for example because the plan picked the wrong document), the scope is widened as above | `app/agent/prompts.py` |
 | verify | Every cited label must be a retrieved passage, and a document answer must cite at least one. Otherwise the answer is regenerated once; if it still fails, the whole answer is withheld | `app/agent/citations.py` |
 
 The pipeline returns a JSON result (`app/agent/result.py`) with the status,

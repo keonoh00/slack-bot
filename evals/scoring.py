@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from app.rag.sparse import plainText
 from evals.schema import EvalItem, GoldEvidence
 
 REFUSAL_STATUSES = {"unanswerable", "rejected", "error", "chat"}
@@ -36,7 +37,8 @@ _NON_WORD = re.compile(r"[^\w.%]+|_+")
 
 
 def normalize(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text).lower()
+    # Table chunks are HTML; compare their text, not their markup.
+    text = unicodedata.normalize("NFKC", plainText(text)).lower()
     return _THOUSANDS.sub("", text)
 
 

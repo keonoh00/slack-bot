@@ -1,14 +1,16 @@
 """Document question-answering pipeline.
 
     plan ──► retrieve ──► judge ──► answer ──► END
-     │          ▲           │
-     │          └─ expand ◄─┘   (evidence insufficient: widen the search scope)
-     └──► chat ──► END          (no document search needed)
+     │          ▲  ▲        │         │
+     │          │  └ expand ┘         │  (evidence insufficient: widen the scope)
+     │          └──── expand ─────────┘  (no answer from the evidence: widen)
+     └──► chat ──► END                   (no document search needed)
 
 plan      Rewrite the question to stand alone and split it into sub-queries.
 retrieve  Hybrid (dense + keyword) search with cross-encoder reranking for
           each pending sub-query, then merge all sub-query results into one
-          labeled evidence set.
+          labeled evidence set. Documents the question names are searched
+          on their own and the whole collection alongside them.
 judge     Decide per sub-query whether the evidence answers it. Sub-queries
           that are partial or missing are searched again with a wider scope:
             level 1: all documents, 3x candidates, 2x results, ±1 neighbor
@@ -16,7 +18,9 @@ judge     Decide per sub-query whether the evidence answers it. Sub-queries
             level 2: 6x candidates, ±2 neighbor chunks, plus the full question
 answer    Answer from the evidence with [S#] citations. Every cited label must
           be a retrieved passage; otherwise the answer is regenerated, and if
-          it still fails, the whole answer is withheld.
+          it still fails, the whole answer is withheld. If the evidence turns
+          out not to answer the question after all, the scope is widened the
+          same way while levels remain.
 """
 
 import asyncio
@@ -230,7 +234,15 @@ async def retrieve(state: PipelineState, config: RunnableConfig) -> dict:
     level = state.get("level", 0)
     options = scopeOptions(level, queryPlan)
 
-    searches: list[tuple[int, str]] = []
+    scopes = [options]
+
+    if options.sources:
+        # The named documents are searched on their own so they are always
+        # represented, and the whole collection too, so that a record about
+        # them the plan did not name (meeting notes, a review) is still found.
+        scopes.append(options.model_copy(update={"sources": None}))
+
+    searches: list[tuple[int, str, SearchOptions]] = []
 
     for index in state.get("pending", []):
         queries = [queryPlan.sub_queries[index]]
@@ -241,15 +253,19 @@ async def retrieve(state: PipelineState, config: RunnableConfig) -> dict:
         if level >= 2:
             queries.append(queryPlan.standalone_question)
 
-        searches += [(index, query) for query in dict.fromkeys(queries)]
+        searches += [
+            (index, query, scope)
+            for query in dict.fromkeys(queries)
+            for scope in scopes
+        ]
 
     results = await asyncio.gather(
-        *(backend.search(query, options) for _, query in searches)
+        *(backend.search(query, scope) for _, query, scope in searches)
     )
 
     hits = dict(state.get("hits", {}))
 
-    for (index, _), found in zip(searches, results, strict=True):
+    for (index, _, _), found in zip(searches, results, strict=True):
         hits[index] = unionHits(hits.get(index, []), found)
 
     evidence = selectEvidence(hits, env.rag.MIN_RERANK_SCORE, env.rag.EVIDENCE_TOKENS)
@@ -443,6 +459,36 @@ async def answer(state: PipelineState) -> dict:
             )
         )
 
+    level = state.get("level", 0)
+
+    if (
+        draft is not None
+        and verification is not None
+        and verification.ok
+        and not draft.answerable
+        and level < env.rag.MAX_EXPANSIONS
+    ):
+        # The judge found the evidence sufficient but the answer could not be
+        # written from it, e.g. because the plan limited the search to the
+        # wrong document. Widen the scope and answer again instead of refusing.
+        pending = list(range(len(queryPlan.sub_queries)))
+        expanded = dict(state.get("expanded", {}))
+
+        for index in pending:
+            expanded[index] = expanded.get(index, 0) + 1
+
+        logger.info(
+            "No answer from the evidence at level %d; widening to level %d",
+            level,
+            level + 1,
+        )
+        return {
+            "pending": pending,
+            "level": level + 1,
+            "expanded": expanded,
+            "timings": addTiming(state, "answer", started),
+        }
+
     common = baseResult(state)
 
     if draft is None or verification is None:
@@ -480,6 +526,10 @@ async def answer(state: PipelineState) -> dict:
     return {"result": result, "timings": addTiming(state, "answer", started)}
 
 
+def afterAnswer(state: PipelineState) -> str:
+    return "retrieve" if state.get("pending") else END
+
+
 async def chat(state: PipelineState) -> dict:
     started = time.perf_counter()
     messages = [
@@ -515,7 +565,7 @@ def buildPipeline():
     builder.add_conditional_edges("plan", afterPlan, ["retrieve", "chat"])
     builder.add_edge("retrieve", "judge")
     builder.add_conditional_edges("judge", afterJudge, ["retrieve", "answer"])
-    builder.add_edge("answer", END)
+    builder.add_conditional_edges("answer", afterAnswer, ["retrieve", END])
     builder.add_edge("chat", END)
 
     return builder.compile()

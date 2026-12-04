@@ -40,7 +40,8 @@ from evals.scoring import compact, containsText
 logger = logging.getLogger("evals.generate")
 
 DEFAULT_MIX = {"single": 55, "numeric": 15, "multi_hop": 15, "unanswerable": 15}
-MIN_CHUNK_CHARS = 150
+# Short enough to keep a one-sentence contract clause.
+MIN_CHUNK_CHARS = 40
 ATTEMPTS_PER_ITEM = 3
 
 COMMON_RULES = """

@@ -1,7 +1,8 @@
-"""Chunking for documents without page layout (HWP, text, transcripts)."""
+"""Chunking for documents without page layout (HWP, text, transcripts), and
+clean-up of the layout-aware chunks pymupdf4llm makes from PDFs."""
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 MAX_CHARS = 1000
 
@@ -15,6 +16,8 @@ _HEADING = re.compile(
     r"|[□■◆◇○●▶▷]"  # bullet headings common in Korean reports
     r")\s*\S"
 )
+# pymupdf4llm's placeholder for an image without text, e.g. "[Figure f3: 136x14]".
+_FIGURE_PLACEHOLDER = re.compile(r"^\[Figure f\d+: \d+x\d+\]$")
 
 
 @dataclass
@@ -117,3 +120,50 @@ def chunkParagraphs(paragraphs: list[str], maxChars: int = MAX_CHARS) -> list[Do
     flush()
 
     return chunks
+
+
+def tidyChunks(chunks: list[DocChunk]) -> list[DocChunk]:
+    """Drop image placeholders and fold heading-only chunks into the next chunk.
+
+    pymupdf4llm emits a chunk per section, so a heading directly followed by
+    a subsection (or a table) becomes a chunk of its own, and images without
+    text become "[Figure ...]" lines. Neither is useful evidence on its own.
+    """
+    tidied: list[DocChunk] = []
+    pending: DocChunk | None = None
+
+    for chunk in chunks:
+        lines = [
+            line
+            for line in chunk.text.splitlines()
+            if not _FIGURE_PLACEHOLDER.match(line.strip())
+        ]
+        text = "\n".join(lines).strip()
+
+        if not text:
+            continue
+
+        chunk = replace(chunk, text=text)
+
+        if pending is not None:
+            starts = [
+                p for p in (pending.page_start, chunk.page_start) if p is not None
+            ]
+            chunk = replace(
+                chunk,
+                text=f"{pending.text}\n{chunk.text}",
+                page_start=min(starts) if starts else None,
+            )
+            pending = None
+
+        nonEmpty = [line for line in chunk.text.splitlines() if line.strip()]
+
+        if all(line.lstrip().startswith("#") for line in nonEmpty):
+            pending = chunk
+        else:
+            tidied.append(chunk)
+
+    if pending is not None:
+        tidied.append(pending)
+
+    return tidied

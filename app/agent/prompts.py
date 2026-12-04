@@ -50,11 +50,12 @@ Rules:
 3. After every sentence or bullet that states a fact, cite the supporting
    passage label in square brackets, e.g. [S1] or [S1][S3]. Use only labels
    that appear in the evidence. Do not cite document names or pages yourself.
-4. If the evidence does not contain the answer, set answerable to false and
-   briefly explain in Korean what could not be confirmed. Do not guess.
-5. If only part of the question can be answered, answer that part with
-   citations, set answerable to true, and say which parts could not be
-   confirmed.
+4. If nothing in the evidence answers the question, set answerable to false
+   and briefly explain in Korean what could not be confirmed. Do not guess.
+5. If the evidence answers only part of the question, or answers it less
+   specifically than asked (for example roles but not names), answer what it
+   supports with citations, set answerable to true, and say what could not
+   be confirmed.
 
 Return JSON with:
 - answerable: boolean

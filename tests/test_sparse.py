@@ -51,3 +51,18 @@ def test_query_vector_uses_unit_weights_once_per_term():
 
     assert len(indices) == 2
     assert values == [1.0, 1.0]
+
+
+def test_html_table_markup_is_not_tokenized():
+    tokens = sparse.tokenize(
+        "<table><tr><td>ECDH &amp; ECDSA<br/>P-256</td></tr></table>"
+    )
+
+    assert tokens == ["ecdh", "ecdsa", "p-256"]
+
+
+def test_plain_text_keeps_comparison_signs():
+    assert (
+        sparse.plainText("평균 < 300 ms (P95 ≤ 300 ms)")
+        == "평균 < 300 ms (P95 ≤ 300 ms)"
+    )

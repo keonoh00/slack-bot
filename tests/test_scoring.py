@@ -56,6 +56,13 @@ def test_compact_ignores_spacing_and_thousands_separators():
     assert not containsText("anything", "")
 
 
+def test_contains_text_ignores_html_table_markup():
+    cell = "<tr><td>지상 측</td><td>Intel Core<br/>RAM 32 GB</td><td>ECDH &amp; ECDSA</td></tr>"
+
+    assert containsText(cell, "지상 측 | Intel Core RAM 32 GB")
+    assert containsText(cell, "ECDH & ECDSA")
+
+
 def test_key_fact_recall():
     assert keyFactRecall("예산은 1200억 원입니다", ["1,200억", "2026년"]) == 0.5
     assert keyFactRecall("무엇이든", []) is None

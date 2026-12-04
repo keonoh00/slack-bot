@@ -8,9 +8,13 @@ numbers are kept whole so years, versions and figures match exactly.
 Documents store the BM25 term-frequency part; Qdrant applies IDF itself
 (the collection's sparse vector uses Modifier.IDF). Queries use weight 1 for
 each distinct term, so the dot product is the BM25 score.
+
+Tables are stored as HTML; tags and entities are dropped before tokenizing so
+"<td>", "<br/>" and "&amp;" do not become terms.
 """
 
 import hashlib
+import html
 import re
 import unicodedata
 from collections import Counter
@@ -23,10 +27,16 @@ AVG_DOC_LENGTH = 600.0
 
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 _TOKEN = re.compile(r"[가-힣]+|[a-z0-9]+(?:[._\-][a-z0-9]+)*")
+_TAG = re.compile(r"</?[a-zA-Z][a-zA-Z0-9]*(?:\s[^<>]*)?/?>")
+
+
+def plainText(text: str) -> str:
+    """Text without HTML tags and entities ("<td>a &amp; b</td>" -> " a & b ")."""
+    return html.unescape(_TAG.sub(" ", text))
 
 
 def tokenize(text: str) -> list[str]:
-    text = unicodedata.normalize("NFKC", text).lower()
+    text = unicodedata.normalize("NFKC", plainText(text)).lower()
     text = _THOUSANDS.sub("", text)
 
     tokens: list[str] = []

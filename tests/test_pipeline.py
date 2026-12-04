@@ -137,7 +137,13 @@ def test_insufficient_evidence_widens_the_search(monkeypatch):
     assert result.sub_queries[0].expansions == 1
     assert [c.chunk_id for c in result.citations] == ["d1-0002"]
 
-    widened = backend.calls[1][1]
+    # Level 0 searches the named document and the whole collection.
+    assert [options.sources for _, options in backend.calls[:2]] == [
+        ["plan.pdf"],
+        None,
+    ]
+
+    widened = backend.calls[2][1]
     assert widened.sources is None
     assert widened.candidate_pool == min(env.rag.CANDIDATE_POOL * 3, 500)
     assert widened.top_k == min(env.rag.TOP_K * 2, 50)
@@ -297,3 +303,44 @@ def test_failed_planning_searches_the_question_as_is(monkeypatch):
 
     assert backend.calls[0][0] == "원래 질문"
     assert result.status == "answered"
+
+
+def test_refusal_after_sufficient_judgement_widens_the_search(monkeypatch):
+    # The level 0 evidence does not answer the question; the wider search does.
+    def results(query, options):
+        if options.neighbors:
+            return [hit("d1-0007", 0.9, ordinal=7, text="회의에서 30일로 확정했다.")]
+        return [hit("d1-0001", 0.9)]
+
+    backend = FakeBackend(results)
+    llm = FakeLLM(
+        simplePlan(target_sources=["plan.pdf"]),
+        [answered("S1"), answered("S2")],
+        [
+            DraftAnswer(answerable=False, answer="회의 내용은 근거에 없습니다."),
+            DraftAnswer(answerable=True, answer="30일로 확정했습니다 [S2]."),
+        ],
+    )
+
+    result = run(monkeypatch, backend, llm)
+
+    assert result.status == "answered"
+    assert result.expansions == 1
+    assert result.sub_queries[0].expansions == 1
+    assert backend.calls[2][1].neighbors == 1
+    assert [c.chunk_id for c in result.citations] == ["d1-0007"]
+
+
+def test_refusal_at_the_widest_scope_is_final(monkeypatch):
+    backend = FakeBackend(lambda query, options: [hit("d1-0001", 0.9)])
+    drafts = [
+        DraftAnswer(answerable=False, answer="확인할 수 없습니다.")
+        for _ in range(env.rag.MAX_EXPANSIONS + 1)
+    ]
+    llm = FakeLLM(simplePlan(), [], drafts)
+
+    result = run(monkeypatch, backend, llm)
+
+    assert result.status == "unanswerable"
+    assert result.expansions == env.rag.MAX_EXPANSIONS
+    assert llm.calls.count("DraftAnswer") == env.rag.MAX_EXPANSIONS + 1

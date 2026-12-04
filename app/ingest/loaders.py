@@ -19,7 +19,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from app.ingest.chunking import DocChunk, chunkParagraphs
+from app.ingest.chunking import DocChunk, chunkParagraphs, tidyChunks
 from app.ingest.hwp import UnsupportedHwp, hwpParagraphs, hwpxParagraphs
 
 logger = logging.getLogger(__name__)
@@ -143,17 +143,19 @@ def loadPdf(
     document = pymupdf4llm.to_chunks(str(path), **kwargs)
     logger.info("%s diagnostics: %s", path.name, getattr(document, "diagnostics", None))
 
-    return [
-        DocChunk(
-            text=chunk.text,
-            section=" > ".join(chunk.metadata.section_path),
-            page_start=chunk.metadata.page_start,
-            page_end=chunk.metadata.page_end,
-            types=list(chunk.metadata.types),
-        )
-        for chunk in document
-        if chunk.text.strip()
-    ]
+    return tidyChunks(
+        [
+            DocChunk(
+                text=chunk.text,
+                section=" > ".join(chunk.metadata.section_path),
+                page_start=chunk.metadata.page_start,
+                page_end=chunk.metadata.page_end,
+                types=list(chunk.metadata.types),
+            )
+            for chunk in document
+            if chunk.text.strip()
+        ]
+    )
 
 
 def loadHwp(path: Path, options: LoadOptions) -> LoadedDocument:
