@@ -28,6 +28,9 @@ dev-mcp = { cmd = "python -m app.mcp.server --preload", envfile = ".env.dev" }
 rag-index = { cmd = "python -m app.ingest", envfile = ".env.dev" }
 rag-search = { cmd = "python -m app.rag.search", envfile = ".env.dev" }
 
+test-gpu = { cmd = "pytest --gpu -m gpu" }
+test-e2e = { cmd = "pytest e2e -v" }
+
 eval-generate = { cmd = "python -m evals.generate", envfile = ".env.dev" }
 eval = { cmd = "python -m evals.run", envfile = ".env.dev" }
 eval-regression = { cmd = "python -m evals.run --sample 200 --baseline evals/baseline.json", envfile = ".env.dev" }
@@ -53,3 +56,6 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "gpu: loads the real embedding/reranker models onto the GPU (skipped unless --gpu)",
+]

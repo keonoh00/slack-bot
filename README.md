@@ -72,7 +72,9 @@ the MCP search server instead (see below).
 - Python 3.14 and [uv](https://docs.astral.sh/uv/)
 - Redis, Qdrant, and an OpenAI-compatible chat endpoint.
   [docker-compose.yaml](docker-compose.yaml) runs all three; the vLLM
-  container needs an NVIDIA GPU.
+  container needs an NVIDIA GPU. It takes 75% of the GPU's memory
+  (`VLLM_GPU_MEMORY_UTILIZATION`) and leaves the rest to the worker's
+  embedding and reranker models, which need about 5 GiB on the same GPU.
 - A Slack workspace where you can install apps
 - Optional, for indexing: LibreOffice (office files; HWP/HWPX with the
   [H2Orestart](https://github.com/ebandal/H2Orestart) extension) and ffmpeg
@@ -239,6 +241,37 @@ uv run pytest
 uv run ruff check
 ```
 
+`uv run pytest` never touches the GPU. Tests that load the real embedding and
+reranker models onto the GPU are marked `gpu` and run only on request:
+
+```bash
+uv run poe test-gpu   # same as: uv run pytest --gpu -m gpu
+```
+
+They need the models in the local Hugging Face cache and 3 GiB of free GPU
+memory (one model is loaded at a time); when the shared GPU has less, they are
+skipped.
+
+### End-to-end tests
+
+`e2e/` mentions the bot the way Slack does and checks the reply. A signed event
+goes through the real `/slack/events` route, Redis, a Celery worker, the agent
+graph, Qdrant search with the real embedding and reranker models, and vLLM.
+Only Slack is replaced, by a local fake Web API, so nothing is posted to a
+workspace. The documents in `e2e/corpus` are indexed first.
+
+```bash
+uv run poe dev-docker   # vLLM, Qdrant, Redis
+uv run poe test-e2e     # same as: uv run pytest e2e -v
+```
+
+Settings come from `.env.dev` (or the file named by `E2E_ENV_FILE`); variables
+set in the environment win. Whatever the file says, the run indexes into its
+own Qdrant collection, deleted afterwards, and uses its own Celery queue, so
+it leaves the real collection and a running worker alone. A run takes about a
+minute with the models on the GPU and about two on the CPU;
+`E2E_REPLY_TIMEOUT` (default 900 seconds) is how long one reply may take.
+
 ## Project layout
 
 | Path | Contents |
@@ -252,3 +285,4 @@ uv run ruff check
 | `app/ingest` | Document loaders (PDF/OCR, HWP/HWPX, office, audio) and indexer |
 | `app/config` | Settings read from the environment |
 | `evals` | Evaluation set generator, runner and scoring |
+| `e2e` | End-to-end tests against the running stack, and the documents they index |
