@@ -14,7 +14,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from app.rag.sparse import plainText
-from evals.schema import EvalItem, GoldEvidence
+from evals.schema import COMPOUND_TYPES, EvalItem, GoldEvidence
 
 REFUSAL_STATUSES = {"unanswerable", "rejected", "error", "chat"}
 VERDICT_SCORES = {"correct": 1.0, "partial": 0.5, "incorrect": 0.0}
@@ -90,8 +90,18 @@ class ItemScore(BaseModel):
     judge_reason: str = ""
     key_fact_recall: float | None = None
     retrieval_recall: float | None = None
+    # Every gold passage was among the retrieved evidence.
+    evidence_complete: bool | None = None
     citation_hit: bool | None = None
+    # An answer was drafted, and a draft cited a label that was not a
+    # retrieved passage (or cited nothing) and had to be regenerated or
+    # withheld.
+    drafted: bool = False
+    citation_error: bool = False
     latency: float = 0.0
+    # Model and search tool calls the pipeline made (None if not reported).
+    llm_calls: int | None = None
+    search_calls: int | None = None
 
 
 def scoreItem(
@@ -104,6 +114,9 @@ def scoreItem(
     status = result.get("status", "error")
     refused = status in REFUSAL_STATUSES
     evidence = result.get("evidence", [])
+    usage = result.get("usage") or {}
+    verification = result.get("verification") or {}
+    drafted = int(verification.get("attempts") or 0) > 0
     score = ItemScore(
         id=item.id,
         type=item.type,
@@ -111,7 +124,12 @@ def scoreItem(
         answerable=item.answerable,
         status=status,
         refused=refused,
+        drafted=drafted,
+        citation_error=drafted
+        and (status == "rejected" or int(verification.get("attempts") or 0) > 1),
         latency=float(result.get("timings", {}).get("total", 0.0)),
+        llm_calls=usage.get("llm_calls"),
+        search_calls=usage.get("search_calls"),
     )
 
     if not item.answerable:
@@ -130,6 +148,9 @@ def scoreItem(
     recall = keyFactRecall(answer, item.key_facts)
     score.key_fact_recall = recall
     score.retrieval_recall = goldRecall(evidence, item.evidence)
+
+    if score.retrieval_recall is not None:
+        score.evidence_complete = score.retrieval_recall == 1.0
 
     if not refused and item.evidence:
         citedLabels = {citation["label"] for citation in result.get("citations", [])}
@@ -177,6 +198,11 @@ def aggregate(scores: Sequence[ItemScore]) -> dict:
         overall = round(total / (len(judged) + len(unanswerable)), 4)
 
     latencies = [s.latency for s in scores if s.latency]
+    compound = [s for s in answerable if s.type in COMPOUND_TYPES]
+    partial = [s for s in answerable if s.type == "partial"]
+    citationHit = _mean(
+        None if s.citation_hit is None else float(s.citation_hit) for s in answered
+    )
 
     return {
         "items": len(scores),
@@ -198,11 +224,47 @@ def aggregate(scores: Sequence[ItemScore]) -> dict:
         "rejection_rate": _mean(1.0 if s.status == "rejected" else 0.0 for s in scores),
         "error_rate": _mean(1.0 if s.status == "error" else 0.0 for s in scores),
         "retrieval_recall": _mean(s.retrieval_recall for s in answerable),
-        "citation_hit_rate": _mean(
-            None if s.citation_hit is None else float(s.citation_hit) for s in answered
+        # Answerable items whose retrieved evidence held every gold passage.
+        "evidence_complete_rate": _mean(
+            None if s.evidence_complete is None else float(s.evidence_complete)
+            for s in answerable
         ),
+        "citation_hit_rate": citationHit,
+        # Answered items whose citations include no gold passage.
+        "citation_miss_rate": None
+        if citationHit is None
+        else round(1 - citationHit, 4),
+        # Drafted answers that cited a passage that was not retrieved (or
+        # none) and had to be regenerated or withheld.
+        "citation_error_rate": _mean(
+            float(s.citation_error) for s in scores if s.drafted
+        ),
+        # Multi-requirement questions (multi_hop, compound) answered fully
+        # correctly.
+        "compound_resolution_rate": _mean(
+            1.0 if s.verdict == "correct" else 0.0
+            for s in compound
+            if s.correct is not None
+        ),
+        # Partly answerable questions handled correctly: the supported part
+        # answered, the rest reported as not found.
+        "partial_handling_rate": _mean(
+            1.0 if s.verdict == "correct" else 0.0
+            for s in partial
+            if s.correct is not None
+        ),
+        "latency_mean": _mean(latencies),
         "latency_p50": _percentile(latencies, 0.5),
         "latency_p95": _percentile(latencies, 0.95),
+        "llm_calls_mean": _mean(s.llm_calls for s in scores),
+        "search_calls_mean": _mean(s.search_calls for s in scores),
+        "llm_calls_max": max(
+            (s.llm_calls for s in scores if s.llm_calls is not None), default=None
+        ),
+        "search_calls_max": max(
+            (s.search_calls for s in scores if s.search_calls is not None),
+            default=None,
+        ),
     }
 
 

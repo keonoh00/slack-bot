@@ -2,6 +2,7 @@
 
     python -m evals.generate --per-doc 100
     python -m evals.generate --per-doc 100 --sources 계획서.hwp 보고서.pdf
+    python -m evals.generate --compose compound=100,partial=50
 
 For every document, questions are written by the LLM from sampled chunks:
 - single        one fact from one passage
@@ -10,6 +11,14 @@ For every document, questions are written by the LLM from sampled chunks:
 - unanswerable  on the document's topic but not answered anywhere; kept only
                 if a hybrid search of the whole collection finds no passage
                 that answers it
+
+With --compose, items are also built from the existing ones, without the
+model:
+- compound      two answerable questions (from different documents where
+                possible) asked together; both answers are required
+- partial       an answerable and an unanswerable question asked together;
+                the answer must give the first and say the second is not in
+                the documents
 
 Each answerable item keeps a verbatim quote of its supporting passage, and is
 dropped if the quote or its key facts cannot be found in that passage.
@@ -370,6 +379,97 @@ async def generateType(
     return made
 
 
+def joinQuestions(first: str, second: str) -> str:
+    first = first.strip()
+
+    if not first.endswith(("?", "？", ".")):
+        first += "?"
+
+    return f"{first} 그리고 {second.strip()}"
+
+
+def composeItems(
+    existing: list[EvalItem], counts: dict[str, int], rng: random.Random
+) -> list[EvalItem]:
+    """Compound and partial items made from existing single/numeric items."""
+    simple = sorted(
+        (i for i in existing if i.type in ("single", "numeric")), key=lambda i: i.id
+    )
+    unanswerable = sorted(
+        (i for i in existing if i.type == "unanswerable"), key=lambda i: i.id
+    )
+    used = {
+        tuple(item.meta.get("composed_from", []))
+        for item in existing
+        if item.type in ("compound", "partial")
+    }
+    numbers = {
+        kind: sum(1 for item in existing if item.type == kind)
+        for kind in ("compound", "partial")
+    }
+    made: list[EvalItem] = []
+
+    def pick(pool: list[EvalItem], exclude: EvalItem | None = None) -> EvalItem:
+        others = [i for i in pool if exclude is None or i.source != exclude.source]
+        candidates = [i for i in others or pool if i is not exclude]
+        return rng.choice(candidates)
+
+    for kind in ("compound", "partial"):
+        needed = counts.get(kind, 0)
+        attempts = 0
+
+        if not simple or (kind == "partial" and not unanswerable):
+            logger.warning("Not enough items to compose %s questions", kind)
+            continue
+
+        while needed > 0 and attempts < needed * 20:
+            attempts += 1
+            first = rng.choice(simple)
+            second = (
+                pick(simple, first) if kind == "compound" else rng.choice(unanswerable)
+            )
+            parts = [first, second]
+
+            if kind == "partial" and rng.random() < 0.5:
+                parts.reverse()
+
+            key = tuple(item.id for item in parts)
+
+            if first is second or key in used:
+                continue
+
+            used.add(key)
+            needed -= 1
+
+            if kind == "compound":
+                answer = f"(1) {parts[0].answer} (2) {parts[1].answer}"
+            else:
+                answer = " ".join(
+                    f"({n}) {item.answer}"
+                    if item.answerable
+                    else f"({n}) 문서에서 확인할 수 없다: {item.question}"
+                    for n, item in enumerate(parts, start=1)
+                )
+
+            answerable = [item for item in parts if item.answerable]
+            made.append(
+                EvalItem(
+                    id=f"composed-{kind}-{numbers[kind]:03d}",
+                    type=kind,
+                    question=joinQuestions(parts[0].question, parts[1].question),
+                    answerable=True,
+                    answer=answer,
+                    key_facts=[fact for item in answerable for fact in item.key_facts],
+                    evidence=[gold for item in answerable for gold in item.evidence],
+                    source=answerable[0].source,
+                    meta={"composed_from": list(key)},
+                )
+            )
+            numbers[kind] += 1
+
+    return made
+
+
 def parseMix(text: str | None, perDoc: int) -> dict[QuestionType, int]:
     weights = dict(DEFAULT_MIX)
 
@@ -385,6 +485,18 @@ def parseMix(text: str | None, perDoc: int) -> dict[QuestionType, int]:
     counts["single"] = counts.get("single", 0) + perDoc - sum(counts.values())
 
     return counts  # type: ignore[return-value]
+
+
+def compose(args: argparse.Namespace) -> None:
+    output: Path = args.out
+    existing = loadDataset(output) if output.exists() else []
+    counts = {
+        name.strip(): int(value)
+        for name, value in (part.split("=") for part in args.compose.split(","))
+    }
+    items = composeItems(existing, counts, random.Random(args.seed))
+    appendItems(output, items)
+    print(f"{output}: composed {dict(Counter(item.type for item in items))}")
 
 
 async def run(args: argparse.Namespace) -> None:
@@ -450,11 +562,21 @@ def main() -> None:
     parser.add_argument("--sources", nargs="+", help="Documents to use (default: all)")
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--compose",
+        help="Only build compound/partial items from existing ones, "
+        "e.g. compound=100,partial=50",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(
         level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
     )
+
+    if args.compose:
+        compose(args)
+        return
+
     asyncio.run(run(args))
 
 

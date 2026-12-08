@@ -1,6 +1,6 @@
-"""Merging search results from several sub-queries into one evidence set."""
+"""Merging search results from several search tasks into one evidence set."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 from pydantic import BaseModel
 
@@ -13,7 +13,7 @@ HEADER_TOKENS = 30
 class Evidence(BaseModel):
     # Citation label shown to the model, e.g. "S3".
     label: str
-    # Indices of the sub-queries this chunk was retrieved for.
+    # Indices of the search tasks this chunk was retrieved for.
     queries: list[int]
     hit: Hit
 
@@ -39,19 +39,30 @@ def selectEvidence(
     perQuery: Mapping[int, Sequence[Hit]],
     minScore: float,
     budgetTokens: int,
+    preferred: Collection[str] = (),
+    seen: Collection[str] = (),
 ) -> list[Evidence]:
-    """Merge per-sub-query hits into one labeled evidence list.
+    """Merge per-task hits into one labeled evidence list.
 
     Hits below minScore are dropped. The remaining hits are taken round-robin
-    by rank across sub-queries, so every sub-query is represented before any
-    one of them gets a second chunk, until the token budget is spent.
-    Duplicates are kept once, with every sub-query they belong to. The result
-    is ordered by document and position so neighboring chunks read in order.
+    by rank across tasks, so every task is represented before any one of
+    them gets a second chunk, until the token budget is spent. Chunks in
+    `preferred` (those a retrieval agent found to support its task) rank
+    first; chunks in `seen` (already shown to a reviewer, who did not find
+    them supporting) rank after every unseen chunk. Duplicates are kept
+    once, with every task they belong to. The result is ordered by document
+    and position so neighboring chunks read in order.
     """
+    preferred = set(preferred)
+    seen = set(seen)
     ranked = {
         index: sorted(
             (hit for hit in hits if hit.score >= minScore),
-            key=lambda hit: hit.score,
+            key=lambda hit: (
+                hit.chunk_id in preferred,
+                hit.chunk_id not in seen,
+                hit.score,
+            ),
             reverse=True,
         )
         for index, hits in perQuery.items()

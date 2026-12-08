@@ -5,7 +5,24 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-QuestionType = Literal["single", "numeric", "multi_hop", "unanswerable"]
+QuestionType = Literal[
+    # One fact from one passage.
+    "single",
+    # A number, date, ratio or amount from one passage.
+    "numeric",
+    # Needs two passages of the same document.
+    "multi_hop",
+    # Two independent questions asked together (often about two documents).
+    "compound",
+    # One answerable and one unanswerable question asked together: the
+    # answer must give the first and say the second is not in the documents.
+    "partial",
+    # Not answered anywhere in the documents.
+    "unanswerable",
+]
+
+# Questions with several requirements, for the compound resolution rate.
+COMPOUND_TYPES = {"multi_hop", "compound"}
 
 
 class GoldEvidence(BaseModel):

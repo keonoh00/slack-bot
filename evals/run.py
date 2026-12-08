@@ -38,6 +38,8 @@ logger = logging.getLogger("evals.run")
 SHOWN_METRICS = [
     "overall",
     "answer_accuracy",
+    "compound_resolution_rate",
+    "partial_handling_rate",
     "key_fact_recall",
     "unanswerable_accuracy",
     "hallucination_rate",
@@ -45,9 +47,14 @@ SHOWN_METRICS = [
     "rejection_rate",
     "error_rate",
     "retrieval_recall",
+    "evidence_complete_rate",
     "citation_hit_rate",
+    "citation_error_rate",
+    "latency_mean",
     "latency_p50",
     "latency_p95",
+    "llm_calls_mean",
+    "search_calls_mean",
 ]
 
 

@@ -1,6 +1,6 @@
 import json
 
-from app.agent.graph import Judgement
+from app.agent.graph import QueryPlan
 from app.agent.jsonutil import inlineRefs, parseJsonObject
 
 
@@ -25,9 +25,10 @@ def test_non_object_or_invalid_json():
 
 
 def test_inline_refs_removes_defs():
-    schema = inlineRefs(Judgement.model_json_schema())
+    schema = inlineRefs(QueryPlan.model_json_schema())
     dumped = json.dumps(schema)
 
     assert "$ref" not in dumped
     assert "$defs" not in dumped
-    assert "broader_query" in dumped
+    # The nested search task schema is inlined.
+    assert "purpose" in dumped

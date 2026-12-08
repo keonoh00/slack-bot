@@ -25,6 +25,12 @@ Compare the system answer with the reference answer for the question.
 - incorrect: wrong, contradicts the reference, misses the key information,
   or says it cannot answer.
 
+When the reference answer says that part of the question cannot be
+answered from the documents, the system answer must say so for that part
+too: answering that part with a definite fact is incorrect, while saying it
+could not be confirmed is right. Saying the whole question cannot be
+answered is incorrect when the reference answers part of it.
+
 Ignore citation markers such as [S1]. Return JSON with "verdict"
 ("correct", "partial" or "incorrect") and a one-sentence "reason".
 """

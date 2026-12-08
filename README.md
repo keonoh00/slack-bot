@@ -30,25 +30,38 @@ Slack ◀──────────────── thread reply (chat.pos
 
 ### Answer pipeline
 
+A LangGraph graph of a few agents, with everything that can be decided
+deterministically done in code. [docs/agentic-rag.md](docs/agentic-rag.md)
+describes it in detail (in Korean).
+
 ```
-question ─► plan ─► retrieve ─► judge ─► answer ─► verify
-             │       ▲ ▲          │        │
-             │       │ └─ widen ◄─┘        │  (evidence insufficient)
-             │       └─── widen ◄──────────┘  (no answer from the evidence)
-             └─► chat (greetings; no search)   widening happens up to 2 times
+question ─► plan ─► retrieval agents ─► assess ─► answer ─► verify ─► END
+             │      (one per task, ▲      │         │
+             │       in parallel)  ├──────┘         │  re-run only tasks short of evidence
+             │                     └────────────────┘  or whose evidence did not answer
+             └─► chat (greetings; no search)
 ```
 
 | Step | What it does | Code |
 | --- | --- | --- |
-| plan | Rewrites the question to stand alone (resolving follow-ups) and splits it into up to 4 sub-queries; picks target documents if the question names them, which are then searched on their own as well as alongside the whole collection | `app/agent/graph.py` |
-| retrieve | Per sub-query: dense (embedding) + sparse (BM25 over Korean character bigrams) search in Qdrant, fused with reciprocal rank fusion, then reranked by a cross-encoder. Results of all sub-queries are merged into one labeled evidence set | `app/rag/search.py`, `app/agent/evidence.py` |
-| judge | The model checks per sub-query whether the evidence answers it. Partial or missing sub-queries are searched again with a wider scope: all documents, a larger candidate pool, neighboring chunks and a broader query, then the full question | `app/agent/graph.py` |
-| answer | Answers only from the evidence, citing passages as `[S1]`. If it cannot answer from evidence the judge accepted (for example because the plan picked the wrong document), the scope is widened as above | `app/agent/prompts.py` |
-| verify | Every cited label must be a retrieved passage, and a document answer must cite at least one. Otherwise the answer is regenerated once; if it still fails, the whole answer is withheld | `app/agent/citations.py` |
+| plan | Planning agent (one model call): rewrites the question to stand alone, states its intent and splits it into up to 4 independent search tasks, each with a query, its purpose, the evidence it needs and the documents it names | `app/agent/planning.py` |
+| retrieval agents | One subgraph per task, run in parallel. Each calls the search tool (MCP `search_documents`, or the same search in process), reviews the results and decides its next step: done, rewrite the query, widen the scope (all documents, more candidates, neighboring chunks), narrow it to documents, or stop. With no passage above the reranker threshold it widens without asking the model. Code checks each decision: one rewrite per task, no repeated or near-duplicate search, no stop before every document was searched, and no further widening once a wide search changed nothing. Identical searches of two agents are sent once | `app/agent/retrieval.py` |
+| assess | Code, no model: checks that every task found evidence, re-runs only the tasks that are short of it and can still search, and returns the no-evidence reply without calling the answer model when no passage scored above the relevance threshold | `app/agent/assessment.py` |
+| answer | Answer agent: answers from the merged, deduplicated evidence of all tasks with `[S1]` citations, naming the requirements it could not confirm. If it cannot answer from evidence the agents accepted, those tasks search further | `app/agent/answering.py` |
+| verify | Code: every cited label must be a retrieved passage, and a document answer must cite at least one. Otherwise the answer is regenerated once; if it still fails, the whole answer is withheld | `app/agent/citations.py` |
+
+Inside the search tool, dense (embedding) and sparse (BM25 over Korean
+character bigrams) results from Qdrant are fused with reciprocal rank fusion
+and reranked by a cross-encoder (`app/rag/search.py`).
+
+Each question is limited to `RAG_MAX_ROUNDS` retrieval rounds,
+`RAG_AGENT_STEPS` searches per agent per round, `RAG_MAX_SEARCH_CALLS` search
+tool calls and `RAG_TIME_BUDGET` seconds before no new search starts.
 
 The pipeline returns a JSON result (`app/agent/result.py`) with the status,
-answer, citations and their chunk IDs, the verification outcome, sub-query
-statuses, the evidence and timings. The prompts live in
+answer, citations and their chunk IDs, the verification outcome, every task
+with its search history and status, the evidence assessment, the evidence,
+model and search call counts, and timings. The prompts live in
 [app/agent/prompts.py](app/agent/prompts.py).
 
 Search runs inside the worker by default. Set `RAG_MCP_URL` to send it through
@@ -92,8 +105,9 @@ Copy [.env.example](.env.example) and fill in the values. The poe tasks read
 cp .env.example .env.dev
 ```
 
-The `RAG_*` settings (reranker model, candidate pool, expansion rounds,
-citation retries, MCP URL) are optional; `.env.example` lists their defaults.
+The `RAG_*` settings (reranker model, candidate pool, scope levels, agent
+limits, citation retries, MCP URL) are optional; `.env.example` lists their
+defaults.
 
 The containers in `docker-compose.yaml` listen on `127.0.0.1` only. To reach them
 from another machine, for example a GPU server on a private network, set
@@ -171,21 +185,27 @@ instead of the worker.
 
 ```bash
 uv run poe eval-generate --per-doc 100          # questions from every indexed document
+uv run poe eval-generate --compose compound=100,partial=50
 uv run poe eval --sample 200                    # score a stratified sample
 uv run poe eval --sample 200 --update-baseline  # record evals/baseline.json
 uv run poe eval-regression                      # sample of 200 vs the baseline; exit 1 on regression
 ```
 
 - The generator writes `single`, `numeric`, `multi_hop` and `unanswerable`
-  questions to `evals/data/qa.jsonl`. Each answerable question keeps a verbatim
+  questions to `evals/data/qa.jsonl`. `--compose compound=N,partial=N` adds
+  questions made of two existing ones: two answerable ones (`compound`), or
+  an answerable and an unanswerable one (`partial`, which must be answered in
+  part). Each answerable question keeps a verbatim
   quote of its source passage; an unanswerable question is kept only if a
   search of the whole collection finds nothing that answers it. Items are
   marked `reviewed: false` until a person checks them. They quote your
   documents, so treat the file as confidential as the documents.
 - The runner scores the pipeline's JSON responses: answer accuracy (graded by
-  a model against the reference answer), key-fact recall, unanswerable
-  accuracy and hallucination rate, false refusals, withheld answers,
-  retrieval recall, citation hits and latency. Reports go to
+  a model against the reference answer), compound question resolution,
+  partial question handling, key-fact recall, unanswerable accuracy and
+  hallucination rate, false refusals, withheld answers, retrieval recall and
+  complete evidence, citation hits and citation errors, latency, and model
+  and search call counts. Reports go to
   `evals/results/`. Set `EVAL_JUDGE_BASE_URL`, `EVAL_JUDGE_MODEL` and
   `EVAL_JUDGE_API_KEY` to grade with a different model.
 - `.github/workflows/eval.yml` runs the regression check for pipeline changes
@@ -226,7 +246,7 @@ uv run ruff check
 | `app/api` | FastAPI routes: `/slack/events` and `/health` |
 | `app/slack` | Slack client, event schemas, thread history, redelivery check |
 | `app/celery` | Celery app and the task that answers a mention |
-| `app/agent` | Answer pipeline, prompts, evidence merging, citation checks, Slack formatter |
+| `app/agent` | Agent graph (planning, retrieval agents, assessment, answer), prompts, evidence merging, citation checks, Slack formatter |
 | `app/rag` | Hybrid search, reranking, Qdrant layout, search backends |
 | `app/mcp` | MCP search server |
 | `app/ingest` | Document loaders (PDF/OCR, HWP/HWPX, office, audio) and indexer |

@@ -35,11 +35,22 @@ class RAGSettings(BaseModel):
     MCP_URL: str | None
     # Hybrid candidates fetched per retriever (dense and sparse) before fusion.
     CANDIDATE_POOL: int
-    # Chunks kept per sub-query after reranking.
+    # Chunks kept per search after reranking.
     TOP_K: int
+    # Search tasks the planner may split a question into.
     MAX_SUBQUERIES: int
-    # How many times the search scope may be widened when evidence is short.
+    # Widest search scope level (0 = the initial scope); see app/agent/retrieval.py.
     MAX_EXPANSIONS: int
+    # Searches one retrieval agent may run per round before reporting back.
+    AGENT_STEPS: int
+    # Retrieval rounds per question: the first, plus re-runs of the tasks that
+    # are still short of evidence or whose evidence did not answer the question.
+    MAX_ROUNDS: int
+    # Search tool calls allowed per question, across all retrieval agents.
+    MAX_SEARCH_CALLS: int
+    # Seconds after which no new search starts; the answer is then written
+    # from the evidence found so far.
+    TIME_BUDGET: float
     # Reranker probability below which a chunk is not used as evidence.
     MIN_RERANK_SCORE: float
     # Approximate token budget for evidence passed to the answer step.
@@ -92,6 +103,10 @@ env = EnvVariables(
         TOP_K=int(os.environ.get("RAG_TOP_K", "6")),
         MAX_SUBQUERIES=int(os.environ.get("RAG_MAX_SUBQUERIES", "4")),
         MAX_EXPANSIONS=int(os.environ.get("RAG_MAX_EXPANSIONS", "2")),
+        AGENT_STEPS=int(os.environ.get("RAG_AGENT_STEPS", "2")),
+        MAX_ROUNDS=int(os.environ.get("RAG_MAX_ROUNDS", "3")),
+        MAX_SEARCH_CALLS=int(os.environ.get("RAG_MAX_SEARCH_CALLS", "24")),
+        TIME_BUDGET=float(os.environ.get("RAG_TIME_BUDGET", "120")),
         MIN_RERANK_SCORE=float(os.environ.get("RAG_MIN_RERANK_SCORE", "0.05")),
         EVIDENCE_TOKENS=int(os.environ.get("RAG_EVIDENCE_TOKENS", "6000")),
         CITATION_RETRIES=int(os.environ.get("RAG_CITATION_RETRIES", "1")),
